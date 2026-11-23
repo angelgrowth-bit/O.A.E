@@ -20,7 +20,13 @@ import {
 } from "../app/lib/tracking";
 import { generateUniqueTrackingNumber } from "../app/lib/tracking.server";
 import { computeNextRunAt, getZonedParts, zonedTimeToUtc, addBusinessDays } from "../app/lib/time";
-import { estimateDelivery, materializeShipment, planTimeline } from "../app/lib/transit.server";
+import {
+  estimateDelivery,
+  materializeShipment,
+  planTimeline,
+  statusFromCode,
+} from "../app/lib/transit.server";
+import { computeProgress } from "../app/lib/shared";
 import { getOrCreateSettings, updateSettings } from "../app/lib/settings.server";
 
 let passed = 0;
@@ -89,6 +95,25 @@ async function testWindow() {
   const dstRun = computeNextRunAt({ timeZone: "Europe/Madrid", startHour: 2, endHour: 7 }, dstNight);
   const dstHour = getZonedParts(dstRun, "Europe/Madrid").hour;
   check("el cambio de hora no rompe la ventana", dstHour >= 2 && dstHour < 7, `obtenido ${dstHour}`);
+
+  // Horas de pared que no existen: la madrugada en que los relojes se
+  // adelantan. Pedir las 02:30 tiene que dar el primer instante real posterior,
+  // nunca un momento ANTERIOR al salto (que sacaría la ejecución de la ventana).
+  for (const [zone, y, m, d] of [
+    ["America/New_York", 2026, 3, 8],
+    ["Europe/Madrid", 2026, 3, 29],
+    ["Australia/Sydney", 2026, 10, 4],
+  ] as Array<[string, number, number, number]>) {
+    for (let hour = 0; hour < 24; hour += 1) {
+      const instante = zonedTimeToUtc(zone, y, m, d, hour, 30, 0);
+      const local = getZonedParts(instante, zone);
+      check(
+        `la hora de pared nunca retrocede (${zone})`,
+        local.hour >= hour,
+        `pedido ${hour}:30 → local ${local.hour}:${local.minute}`,
+      );
+    }
+  }
 
   // Días hábiles: nunca cae en fin de semana.
   const friday = zonedTimeToUtc("Europe/Madrid", 2026, 4, 10, 10, 0, 0);
@@ -266,6 +291,155 @@ async function testTransit() {
   );
 }
 
+/**
+ * Un trayecto largo tiene que enseñar movimientos por el camino.
+ * Antes el envío se quedaba parado en "salida del centro de origen" durante
+ * casi dos semanas, que es justo lo que el cliente percibe como "no funciona".
+ */
+async function testLongTransit() {
+  const base = await getOrCreateSettings(TEST_SHOP);
+
+  for (const [dias, etiqueta] of [
+    [10, "10 días"],
+    [20, "20 días"],
+    [3, "3 días"],
+  ] as Array<[number, string]>) {
+    const settings = { ...base, transitDaysMin: dias, transitDaysMax: dias };
+
+    for (const [ciudad, pais] of [
+      ["Barcelona", "ES"],
+      ["Lisboa", "PT"],
+    ] as Array<[string, string]>) {
+      const trackingNumber = await generateUniqueTrackingNumber({ prefix: "EU", hubCode: "776017" });
+      const fulfilledAt = new Date("2026-11-02T04:30:00Z");
+      const envio = {
+        trackingNumber,
+        fulfilledAt,
+        estimatedDeliveryAt: estimateDelivery(trackingNumber, fulfilledAt, settings),
+        originCity: "Madrid, ES",
+        destinationCity: ciudad,
+        destinationCountry: pais,
+      };
+
+      const timeline = planTimeline(envio, settings);
+      const etiquetaCompleta = `${etiqueta} → ${ciudad}`;
+
+      let huecoMaximo = 0;
+      for (let i = 1; i < timeline.length; i += 1) {
+        huecoMaximo = Math.max(
+          huecoMaximo,
+          (timeline[i].occurredAt.getTime() - timeline[i - 1].occurredAt.getTime()) / 86_400_000,
+        );
+      }
+      check(
+        `sin silencios largos (${etiquetaCompleta})`,
+        huecoMaximo <= 2.6,
+        `hueco máximo de ${huecoMaximo.toFixed(1)} días`,
+      );
+
+      check(
+        `los hitos van en orden (${etiquetaCompleta})`,
+        timeline.every(
+          (paso, i) => i === 0 || paso.occurredAt > timeline[i - 1].occurredAt,
+        ),
+      );
+
+      check(
+        `códigos únicos (${etiquetaCompleta})`,
+        new Set(timeline.map((paso) => paso.code)).size === timeline.length,
+      );
+
+      check(
+        `la ruta termina en la ciudad de destino (${etiquetaCompleta})`,
+        (timeline.at(-1)!.location ?? "").includes(ciudad),
+        String(timeline.at(-1)?.location),
+      );
+
+      // Las escalas intermedias cuentan como "en tránsito", no como "registrado".
+      const escalas = timeline.filter((paso) => paso.code.startsWith("transit_"));
+      if (dias >= 10) {
+        check(`hay escalas intermedias (${etiquetaCompleta})`, escalas.length >= 5, String(escalas.length));
+      }
+      for (const escala of escalas) {
+        check(
+          `la escala es "en tránsito" (${etiquetaCompleta})`,
+          statusFromCode(escala.code) === "in_transit",
+          `${escala.code} → ${statusFromCode(escala.code)}`,
+        );
+      }
+    }
+  }
+}
+
+/** La barra de progreso tiene que avanzar durante el trayecto, no quedarse fija. */
+function testProgress() {
+  const inicio = new Date("2026-11-02T04:30:00Z");
+  const entrega = new Date("2026-11-16T13:30:00Z");
+
+  const valores = [0, 0.25, 0.5, 0.75, 1].map((f) =>
+    computeProgress("in_transit", inicio, entrega, inicio.getTime() + f * (entrega.getTime() - inicio.getTime())),
+  );
+
+  for (let i = 1; i < valores.length; i += 1) {
+    check("el progreso avanza con los días", valores[i] > valores[i - 1], valores.join(" → "));
+  }
+  check("el progreso no se pasa de 80 en tránsito", valores.at(-1)! <= 80, String(valores.at(-1)));
+  check("entregado marca 100", computeProgress("delivered", inicio, entrega) === 100);
+  check(
+    "sin fecha estimada no revienta",
+    computeProgress("in_transit", inicio, null) > 0,
+  );
+}
+
+/** Un envío cancelado no puede volver a su estado planificado al consultarlo. */
+async function testCancelado() {
+  const settings = await getOrCreateSettings(TEST_SHOP);
+  const trackingNumber = await generateUniqueTrackingNumber({ prefix: "EU", hubCode: "776017" });
+  const fulfilledAt = new Date(Date.now() - 3 * 24 * 3600_000);
+
+  const envio = await prisma.shipment.create({
+    data: {
+      shop: TEST_SHOP,
+      orderId: `gid://shopify/Order/cancel-${Date.now()}`,
+      orderName: "#CANCEL",
+      trackingNumber,
+      trackingUrl: "https://app.test/track",
+      carrierName: settings.carrierName,
+      originCity: "Madrid, ES",
+      destinationCity: "Barcelona",
+      destinationCountry: "ES",
+      fulfilledAt,
+      estimatedDeliveryAt: estimateDelivery(trackingNumber, fulfilledAt, settings),
+    },
+  });
+
+  await materializeShipment(envio, settings);
+
+  const cancelado = await prisma.shipment.update({
+    where: { id: envio.id },
+    data: { status: "exception" },
+  });
+  await prisma.trackingEvent.create({
+    data: {
+      shipmentId: envio.id,
+      code: "cancelled",
+      title: "Envío cancelado",
+      occurredAt: new Date(),
+    },
+  });
+
+  const despues = await materializeShipment(cancelado, settings);
+  check(
+    "un envío cancelado sigue cancelado tras consultarlo",
+    despues.shipment.status === "exception",
+    despues.shipment.status,
+  );
+  check(
+    "el hito de cancelación no se borra",
+    despues.events.some((evento) => evento.code === "cancelled"),
+  );
+}
+
 async function cleanup() {
   await prisma.shipment.deleteMany({ where: { shop: TEST_SHOP } });
   await prisma.shopSettings.deleteMany({ where: { shop: TEST_SHOP } });
@@ -277,6 +451,9 @@ async function main() {
   await testTrackingNumbers();
   await testSettings();
   await testTransit();
+  await testLongTransit();
+  testProgress();
+  await testCancelado();
   await cleanup();
   await prisma.$disconnect();
 

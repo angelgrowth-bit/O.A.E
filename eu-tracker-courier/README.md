@@ -392,12 +392,31 @@ Los 10 dígitos de serie son aleatorios y los 2 últimos son dígitos de control
 
 Define cuántos días tarda la entrega (mínimo y máximo), si se cuentan fines de
 semana y la ciudad de origen. Con esos datos la app calcula los hitos que ve el
-cliente: registro, recogida, tránsito, aduanas (solo en envíos
-internacionales), llegada, reparto y entrega.
+cliente: registro, recogida, salida del origen, **escalas intermedias**,
+aduanas (solo en envíos internacionales), llegada al centro de distribución,
+reparto y entrega.
+
+Las escalas se generan a razón de **aproximadamente un movimiento al día**, sea
+cual sea el plazo: un envío de 10 días muestra una docena de pasos que avanzan
+desde el centro de origen hasta la ciudad de destino, no un salto de dos
+semanas en blanco. La barra de progreso también avanza con los días en lugar de
+quedarse fija.
 
 El recorrido es **determinista**: se calcula a partir del número de
 seguimiento, así que un mismo envío muestra siempre exactamente las mismas
 fechas, por muchas veces que el cliente recargue.
+
+> **Ojo con los envíos que ya existen.** La fecha estimada de entrega se
+> calcula una sola vez, al preparar el pedido, y se guarda, para que el cliente
+> no vea fechas que bailan. Por eso, si cambias los días de entrega en Ajustes,
+> los envíos anteriores conservan su plazo antiguo. Para aplicarles el nuevo:
+>
+> ```bash
+> npm run recalc                # muestra qué cambiaría, sin tocar nada
+> npm run recalc -- --apply     # lo aplica
+> ```
+>
+> No toca los envíos ya entregados ni los que tienen incidencia.
 
 ---
 
@@ -505,6 +524,7 @@ npm run build       # Compilar para producción
 npm start           # Servir la versión compilada
 npm run deploy      # Subir configuración y extensiones a Shopify
 npm run selftest    # Probar la lógica crítica
+npm run recalc      # Recalcular el recorrido de los envíos ya existentes
 npm run seed:demo   # Crear un envío de ejemplo
 npm run studio      # Ver la base de datos
 npm run typecheck   # Comprobar tipos

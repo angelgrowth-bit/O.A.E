@@ -21,7 +21,8 @@
     "dev:db": "prisma migrate dev",
     "studio": "prisma studio",
     "selftest": "vite-node scripts/selftest.ts",
-    "seed:demo": "vite-node scripts/seed-demo.ts"
+    "seed:demo": "vite-node scripts/seed-demo.ts",
+    "recalc": "vite-node scripts/recalc-transit.ts"
   },
   "type": "module",
   "engines": {

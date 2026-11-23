@@ -102,10 +102,38 @@ export function zonedTimeToUtc(
   second = 0,
 ): Date {
   const zone = safeTimeZone(timeZone);
+  // `Date.UTC` normaliza los desbordamientos (hora 30 → día siguiente, 06:00),
+  // así que a partir de aquí se trabaja con la fecha ya normalizada.
   const naive = Date.UTC(year, month - 1, day, hour, minute, second);
-  const firstGuess = naive - timeZoneOffsetMs(new Date(naive), zone);
-  const secondOffset = timeZoneOffsetMs(new Date(firstGuess), zone);
-  return new Date(naive - secondOffset);
+
+  const offsetA = timeZoneOffsetMs(new Date(naive), zone);
+  const candidateA = new Date(naive - offsetA);
+  const offsetB = timeZoneOffsetMs(candidateA, zone);
+  const candidateB = new Date(naive - offsetB);
+
+  // La noche en que los relojes se atrasan, una misma hora de pared ocurre dos
+  // veces: vale cualquiera de las dos lecturas que reproduzca la hora pedida.
+  if (matchesWallClock(candidateB, zone, naive)) return candidateB;
+  if (matchesWallClock(candidateA, zone, naive)) return candidateA;
+
+  // Si ninguna coincide, la hora de pared NO EXISTE: es la noche en que los
+  // relojes se adelantan (por ejemplo, las 02:00 del cambio de primavera).
+  // Las dos lecturas quedan a ambos lados del salto, así que se toma la
+  // posterior, que es el primer instante real a partir de la hora pedida.
+  return new Date(Math.max(candidateA.getTime(), candidateB.getTime()));
+}
+
+/** ¿Este instante se lee en la zona como la hora de pared que se pidió? */
+function matchesWallClock(date: Date, timeZone: string, normalizedUtc: number): boolean {
+  const parts = getZonedParts(date, timeZone);
+  const target = new Date(normalizedUtc);
+  return (
+    parts.year === target.getUTCFullYear() &&
+    parts.month === target.getUTCMonth() + 1 &&
+    parts.day === target.getUTCDate() &&
+    parts.hour === target.getUTCHours() &&
+    parts.minute === target.getUTCMinutes()
+  );
 }
 
 /** Suma días naturales sobre la hora local de la zona (no 24h fijas). */

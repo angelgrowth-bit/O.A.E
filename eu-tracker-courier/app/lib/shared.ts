@@ -47,6 +47,31 @@ export function progressFor(status: string): number {
   return STATUS_PROGRESS[status as ShipmentStatus] ?? 10;
 }
 
+/**
+ * Progreso de la barra de seguimiento.
+ *
+ * Mientras el envío está en tránsito se interpola con el tiempo transcurrido
+ * hacia la fecha estimada: así la barra avanza día a día en lugar de quedarse
+ * clavada en el mismo punto durante toda la ruta.
+ */
+export function computeProgress(
+  status: string,
+  fulfilledAt: string | Date | null | undefined,
+  estimatedDeliveryAt: string | Date | null | undefined,
+  now: number = Date.now(),
+): number {
+  if (status !== "in_transit") return progressFor(status);
+
+  const start = fulfilledAt ? new Date(fulfilledAt).getTime() : NaN;
+  const end = estimatedDeliveryAt ? new Date(estimatedDeliveryAt).getTime() : NaN;
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) {
+    return STATUS_PROGRESS.in_transit;
+  }
+
+  const fraction = Math.min(1, Math.max(0, (now - start) / (end - start)));
+  return Math.round(18 + 62 * fraction);
+}
+
 export const RUN_STATUS_LABELS: Record<string, string> = {
   running: "En curso",
   success: "Correcta",

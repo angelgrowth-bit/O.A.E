@@ -1,6 +1,6 @@
 import prisma from "../db.server";
 import { getOrCreateSettings } from "./settings.server";
-import { progressFor, statusLabel } from "./shared";
+import { computeProgress, statusLabel } from "./shared";
 import { formatInTimeZone, safeTimeZone } from "./time";
 import {
   isValidTrackingFormat,
@@ -109,7 +109,7 @@ export async function lookupTracking(
     carrierName: current.carrierName,
     status: current.status,
     statusLabel: statusLabel(current.status),
-    progress: progressFor(current.status),
+    progress: computeProgress(current.status, current.fulfilledAt, current.estimatedDeliveryAt),
     origin: current.originCity,
     destination: [current.destinationCity, current.destinationCountry].filter(Boolean).join(", ") || null,
     itemCount: current.itemCount,

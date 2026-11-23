@@ -74,6 +74,67 @@ function cityOf(value: string | null | undefined): string {
   return String(value ?? "").split(",")[0]?.trim() ?? "";
 }
 
+const DAY = 24 * HOUR;
+
+/**
+ * Instalaciones por las que pasa el envío entre el origen y el destino.
+ * Cuantos más días dure el trayecto, más escalas se recorren.
+ */
+function buildWaypoints(options: {
+  gapDays: number;
+  crossesBorder: boolean;
+  originCountry: string;
+  destinationCountry: string;
+  destinationCity: string;
+}): string[] {
+  const pool = options.crossesBorder
+    ? [
+        `Hub internacional ${options.originCountry}`,
+        "Centro de intercambio internacional",
+        `Centro de clasificación ${options.destinationCountry}`,
+        `Plataforma logística ${options.destinationCountry}`,
+      ]
+    : [
+        "Centro de clasificación nacional",
+        "Plataforma logística regional",
+        `Centro de clasificación ${options.destinationCity}`,
+      ];
+
+  const count = Math.min(pool.length, Math.max(1, Math.ceil((options.gapDays - 1) / 3)));
+  return pool.slice(0, count);
+}
+
+/**
+ * Movimientos dentro de cada escala. Se generan tantos por escala como haga
+ * falta para que haya aproximadamente un movimiento al día, por larga que sea
+ * la ruta: primero la aproximación, luego la llegada, la clasificación y la
+ * salida; a partir de ahí, tránsito continuado.
+ */
+function buildTransitSteps(targetEvents: number, waypoints: string[]) {
+  const labels = [
+    { title: "En tránsito", detail: "El envío está en ruta hacia esta instalación." },
+    {
+      title: "Llegada al centro de tránsito",
+      detail: "El envío ha llegado a una instalación intermedia de la ruta.",
+    },
+    {
+      title: "Procesado en el centro de tránsito",
+      detail: "El envío se ha clasificado y continúa su recorrido.",
+    },
+    { title: "En tránsito", detail: "El envío ha salido hacia la siguiente instalación." },
+  ];
+  const extra = { title: "En tránsito", detail: "El envío continúa su ruta hacia el destino." };
+
+  const perWaypoint = Math.min(8, Math.max(2, Math.ceil(targetEvents / waypoints.length)));
+
+  return waypoints.flatMap((location) =>
+    Array.from({ length: perWaypoint }, (_, index) => ({
+      location,
+      ...(index < labels.length ? labels[index] : extra),
+    })),
+  );
+}
+
 /** Número de días de tránsito de este envío concreto (estable). */
 function transitDays(random: () => number, settings: ShopSettings): number {
   const min = Math.max(0, settings.transitDaysMin);
@@ -180,6 +241,40 @@ export function planTimeline(
     });
   }
 
+  // Entre la salida del origen y la llegada al destino puede haber muchos días.
+  // Sin escalas intermedias el cliente ve el envío parado todo ese tiempo, así
+  // que se reparten movimientos a razón de aproximadamente uno al día.
+  const transitStart = checkpoints[2].occurredAt;
+  const gapMs = arrival.getTime() - transitStart.getTime();
+  const gapDays = gapMs / DAY;
+
+  if (gapDays > 1.5) {
+    const steps = buildTransitSteps(
+      Math.max(1, Math.round(gapDays) - 1),
+      buildWaypoints({
+        gapDays,
+        crossesBorder,
+        originCountry,
+        destinationCountry,
+        destinationCity,
+      }),
+    );
+    const slot = gapMs / (steps.length + 1);
+
+    steps.forEach((step, index) => {
+      // Desplazamiento de hasta un tercio de hueco, para que no queden
+      // los movimientos clavados a la misma hora todos los días.
+      const jitter = (random() - 0.5) * 0.66 * slot;
+      checkpoints.push({
+        code: `transit_${index + 1}`,
+        title: step.title,
+        detail: step.detail,
+        location: step.location,
+        occurredAt: new Date(transitStart.getTime() + slot * (index + 1) + jitter),
+      });
+    });
+  }
+
   checkpoints.push({
     code: "arrived",
     title: "Llegada al centro de distribución",
@@ -228,6 +323,8 @@ export type { ShipmentStatus };
 
 export function statusFromCode(code: string | undefined): ShipmentStatus {
   if (!code) return "pending";
+  // Las escalas intermedias se numeran (transit_1, transit_2, ...).
+  if (code.startsWith("transit_")) return "in_transit";
   return CODE_TO_STATUS[code] ?? "pending";
 }
 
@@ -246,6 +343,23 @@ export async function materializeShipment(
   now: Date = new Date(),
 ): Promise<MaterializedShipment> {
   const config = settings ?? (await getOrCreateSettings(shipment.shop));
+
+  // Un envío marcado como incidencia (por ejemplo, pedido cancelado) tiene su
+  // recorrido detenido: si se recalculase desde la planificación, el estado
+  // volvería al que le tocaba por fecha y la cancelación desaparecería de la
+  // página del cliente.
+  if (shipment.status === "exception") {
+    return {
+      shipment: await prisma.shipment.update({
+        where: { id: shipment.id },
+        data: { lastAdvancedAt: now },
+      }),
+      events: await prisma.trackingEvent.findMany({
+        where: { shipmentId: shipment.id },
+        orderBy: { occurredAt: "desc" },
+      }),
+    };
+  }
 
   let current = shipment;
   if (!current.estimatedDeliveryAt) {
