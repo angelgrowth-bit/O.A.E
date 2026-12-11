@@ -262,8 +262,22 @@ https://TU-URL-DE-LA-APP/auth/login?shop=mi-otra-tienda.myshopify.com
 ## 6. Poner la app en Railway
 
 Railway mantiene el proceso **siempre encendido**, que es justo lo que necesita
-el planificador nocturno. El repositorio ya viene preparado: `Dockerfile`,
-`railway.json` y PostgreSQL configurado.
+el planificador nocturno. El repositorio ya viene preparado: `Dockerfile` y
+PostgreSQL configurado.
+
+Ajustes del servicio en Railway (**Settings**), por si hay que rehacerlos:
+
+| Ajuste | Valor |
+|---|---|
+| Root Directory | `eu-tracker-courier` |
+| Start Command | `npm run docker-start` |
+| Healthcheck Path | `/healthz` |
+| Healthcheck Timeout | `300` (el primer arranque aplica las migraciones) |
+| Restart Policy | `ON_FAILURE`, 10 reintentos |
+| Replicas | `1` |
+
+El build lo detecta Railway solo al encontrar el `Dockerfile`. No uses
+`railway.json`: Railway lo ha retirado y la API lo rechaza.
 
 > **Lo primero, porque es la causa habitual de que deje de funcionar:** la
 > prueba gratuita de Railway son 30 días o 5 $, lo que se agote antes. Cuando
