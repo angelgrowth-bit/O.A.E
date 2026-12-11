@@ -1,15 +1,22 @@
 // EU TRACKER COURIER — esquema de base de datos
 //
-// Por defecto usa SQLite (cero configuración, ideal para desarrollo).
-// Para producción cambia `provider` a "postgresql" y apunta DATABASE_URL
-// a tu base de datos. Ver README.md → "Pasar a producción".
+// PostgreSQL, tanto en producción como en local.
+//
+// Antes esto era SQLite, que guarda la base de datos en un archivo. En Railway
+// (y en cualquier hosting con contenedores) ese archivo desaparece en cada
+// despliegue, así que se perderían todos los envíos y las sesiones de las
+// tiendas en cuanto se subiera un cambio. Con PostgreSQL los datos viven
+// aparte y sobreviven.
+//
+// En local: `npm run db:up` levanta un PostgreSQL con Docker.
+// Ver README.md → "Poner la app en Railway".
 
 generator client {
   provider = "prisma-client-js"
 }
 
 datasource db {
-  provider = "sqlite"
+  provider = "postgresql"
   url      = env("DATABASE_URL")
 }
 

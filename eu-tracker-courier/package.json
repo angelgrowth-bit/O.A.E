@@ -22,7 +22,9 @@
     "studio": "prisma studio",
     "selftest": "vite-node scripts/selftest.ts",
     "seed:demo": "vite-node scripts/seed-demo.ts",
-    "recalc": "vite-node scripts/recalc-transit.ts"
+    "recalc": "vite-node scripts/recalc-transit.ts",
+    "db:up": "docker compose up -d db",
+    "db:down": "docker compose down"
   },
   "type": "module",
   "engines": {

@@ -1,0 +1,28 @@
+# PostgreSQL para desarrollo en local.
+#
+#   npm run db:up     lo levanta
+#   npm run db:down    lo para
+#
+# Los datos quedan en un volumen de Docker, así que sobreviven a los reinicios.
+# En producción no se usa este archivo: ahí la base de datos la pone Railway.
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: eutracker-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: eutracker
+      POSTGRES_PASSWORD: eutracker
+      POSTGRES_DB: eutracker
+    ports:
+      - "5432:5432"
+    volumes:
+      - eutracker-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U eutracker"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  eutracker-db:

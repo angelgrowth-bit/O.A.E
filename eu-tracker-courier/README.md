@@ -20,7 +20,7 @@ seguimiento propio y ofrece a tus clientes una página donde consultarlo.
 3. [Primeros pasos dentro del panel](#3-primeros-pasos-dentro-del-panel)
 4. [Poner el seguimiento en tu tienda](#4-poner-el-seguimiento-en-tu-tienda)
 5. [Instalarla en tus otras tiendas](#5-instalarla-en-tus-otras-tiendas)
-6. [Pasar a producción (tu host y tu dominio)](#6-pasar-a-producción-tu-host-y-tu-dominio)
+6. [Poner la app en Railway](#6-poner-la-app-en-railway)
 7. [Los ajustes, uno a uno](#7-los-ajustes-uno-a-uno)
 8. [Importante: pedidos de más de 60 días](#8-importante-pedidos-de-más-de-60-días)
 9. [Si algo no funciona](#9-si-algo-no-funciona)
@@ -65,16 +65,22 @@ cp .env.example .env
 
 No hace falta editarlo todavía: para desarrollar, la CLI de Shopify rellena
 sola las credenciales. Lo único que necesita ahora mismo es `DATABASE_URL`,
-que ya viene apuntando a SQLite.
+que ya viene apuntando a la base de datos local.
 
 ### Paso 3 — Prepara la base de datos
 
+La app usa **PostgreSQL**. En local lo más cómodo es levantarlo con Docker
+([Docker Desktop](https://www.docker.com/products/docker-desktop/)):
+
 ```bash
-npm run setup
+npm run db:up      # levanta PostgreSQL en el puerto 5432
+npm run setup      # crea las tablas
 ```
 
-Esto crea `prisma/dev.sqlite` con todas las tablas. Para desarrollo es
-suficiente y no requiere instalar nada más.
+¿No quieres instalar Docker? Entonces usa la base de datos de Railway también
+para desarrollar: en Railway, servicio **Postgres → Variables**, copia
+`DATABASE_PUBLIC_URL` y pégala como `DATABASE_URL` en tu `.env`. Ojo: así
+estarías tocando los datos de producción.
 
 ### Paso 4 — Comprueba que todo está bien
 
@@ -134,7 +140,7 @@ Esto sube el bloque de seguimiento para que aparezca en el editor de temas.
 > ordenador a las 23:00, a las 03:00 no pasará nada.
 >
 > Para que funcione sola de verdad, necesitas el hosting del
-> [apartado 6](#6-pasar-a-producción-tu-host-y-tu-dominio). Mientras llegue ese
+> [apartado 6](#6-poner-la-app-en-railway). Mientras llegue ese
 > momento, usa el botón **«Preparar pedidos ahora»** del panel.
 
 ---
@@ -253,96 +259,110 @@ https://TU-URL-DE-LA-APP/auth/login?shop=mi-otra-tienda.myshopify.com
 
 ---
 
-## 6. Pasar a producción (tu host y tu dominio)
+## 6. Poner la app en Railway
 
-Cuando compres hosting y dominio, estos son los pasos. Elige un host que
-mantenga el proceso **siempre encendido** (Railway, Render, Fly.io, Hetzner,
-un VPS…) para que el planificador nocturno funcione solo.
+Railway mantiene el proceso **siempre encendido**, que es justo lo que necesita
+el planificador nocturno. El repositorio ya viene preparado: `Dockerfile`,
+`railway.json` y PostgreSQL configurado.
 
-### 6.1 Cambia SQLite por PostgreSQL
+> **Lo primero, porque es la causa habitual de que deje de funcionar:** la
+> prueba gratuita de Railway son 30 días o 5 $, lo que se agote antes. Cuando
+> se acaba, el servicio se apaga y la app empieza a devolver *"Not Found — The
+> train has not arrived at the station"*. Para que siga en marcha hace falta el
+> plan **Hobby (5 $/mes)** en *Settings → Usage*.
 
-SQLite va bien en local, pero para producción usa PostgreSQL. Edita
-`prisma/schema.prisma`:
+### 6.1 Crea el proyecto desde GitHub
 
-```prisma
-datasource db {
-  provider = "postgresql"   // antes: "sqlite"
-  url      = env("DATABASE_URL")
-}
-```
+1. Entra en [railway.com/new](https://railway.com/new).
+2. Pestaña **GitHub** → **Configure GitHub App** si es la primera vez, y da
+   acceso al repositorio del proyecto.
+3. Elige el repositorio y la rama. Railway crea el servicio y lanza un primer
+   despliegue, **que va a fallar**: todavía falta decirle dónde está la app y
+   darle la base de datos. Es normal, sigue.
 
-Y genera la migración:
+### 6.2 Dile dónde está la app
 
-```bash
-npx prisma migrate dev --name postgres
-```
+El código vive en la subcarpeta `eu-tracker-courier/`, no en la raíz del
+repositorio. En el servicio: **Settings → Source → Root Directory** →
+`eu-tracker-courier`.
 
-### 6.2 Configura las variables de entorno en tu host
+### 6.3 Añade PostgreSQL
 
-Copia `.env.example` y rellena:
+En el proyecto: **+ New → Database → Add PostgreSQL**. Tarda unos segundos.
+
+### 6.4 Pon las variables
+
+En el servicio de la app (no en el de Postgres): pestaña **Variables → + New
+Variable**. Estas cuatro:
 
 | Variable | Valor |
 |---|---|
-| `DATABASE_URL` | La cadena de conexión de tu PostgreSQL |
+| `DATABASE_URL` | `${{Postgres.DATABASE_URL}}` *(escrito tal cual, con las llaves: es una referencia al otro servicio)* |
 | `SHOPIFY_API_KEY` | Partner Dashboard → tu app → *Client ID* |
 | `SHOPIFY_API_SECRET` | Partner Dashboard → tu app → *Client secret* |
-| `SHOPIFY_APP_URL` | `https://tracker.midominio.com` (sin barra final) |
-| `SCOPES` | Cópialo tal cual de `.env.example` |
-| `CRON_SECRET` | Solo si tu host apaga el proceso. `openssl rand -hex 32` |
+| `SCOPES` | Cópialo de `.env.example` (la línea larga de permisos) |
 
-### 6.3 Apunta la app a tu dominio
+### 6.5 Genera el dominio
 
-En `shopify.app.toml`, sustituye `https://example.com` por tu dominio en los
-tres sitios (`application_url`, `redirect_urls` y `[app_proxy].url`), pon
-`automatically_update_urls_on_dev = false` y despliega la configuración:
+**Settings → Networking → Generate Domain**. Railway te da algo como
+`eu-tracker-courier-production.up.railway.app`.
 
-```bash
-npm run deploy
+Ahora añade la quinta variable, que necesita ese dominio:
+
+| Variable | Valor |
+|---|---|
+| `SHOPIFY_APP_URL` | `https://eu-tracker-courier-production.up.railway.app` **sin barra al final** |
+
+Al guardarla, Railway vuelve a desplegar. Cuando termine, compruébalo:
+
+```
+https://TU-DOMINIO.up.railway.app/healthz
 ```
 
-### 6.4 Despliega
+Debe responder `{"ok":true, ... "database":"ok" ...}`. Si dice eso, la app está
+viva.
 
-Con Docker (el `Dockerfile` ya está listo):
+### 6.6 Apunta Shopify al dominio nuevo
 
-```bash
-docker build -t eu-tracker-courier .
-docker run -p 3000:3000 --env-file .env eu-tracker-courier
-```
+Este es el paso que se olvida y hace que la app siga sin abrirse desde Shopify.
+En **Partner Dashboard → tu app → Configuration**:
 
-O directamente en el servidor:
+- **App URL** → `https://TU-DOMINIO.up.railway.app`
+- **Allowed redirection URL(s)** → `https://TU-DOMINIO.up.railway.app/auth/callback`
+  y `https://TU-DOMINIO.up.railway.app/auth/shopify/callback`
+- **App proxy** → Subpath prefix `apps`, Subpath `eu-tracker`,
+  Proxy URL `https://TU-DOMINIO.up.railway.app/proxy`
 
-```bash
-npm ci
-npx prisma migrate deploy
-npm run build
-npm start
-```
+Guarda, y en tu tienda **desinstala y vuelve a instalar la app** para que
+recoja la URL nueva.
 
-Comprueba que responde:
+Si prefieres hacerlo desde tu Mac, edita `shopify.app.toml` (sustituye
+`https://example.com` en `application_url`, `redirect_urls` y
+`[app_proxy].url`), pon `automatically_update_urls_on_dev = false` y ejecuta
+`npm run deploy`.
 
-```bash
-curl https://tracker.midominio.com/healthz
-# {"ok":true,"app":"EU TRACKER COURIER","database":"ok", ...}
-```
+### 6.7 A partir de ahora
 
-### 6.5 Si tu host apaga el proceso (serverless)
+Cada vez que subas un cambio a la rama conectada, Railway lo despliega solo.
+Las migraciones de base de datos se aplican en el arranque, así que no hay que
+hacer nada más.
+
+**Los logs** están en el servicio, pestaña **Deployments** → el despliegue →
+**View Logs**. Ahí verás `[EUTC] Planificador interno activo` cuando arranque
+bien, y los errores si algo falla.
+
+### 6.8 Si usaras otro host que apaga el proceso
 
 En Vercel, Netlify o Cloud Run con escalado a cero, el temporizador interno no
 sobrevive. Define `CRON_SECRET` y llama al endpoint cada 5-10 minutos desde un
-cron externo (el de tu host, cron-job.org, GitHub Actions…):
+cron externo:
 
 ```bash
-curl -X POST https://tracker.midominio.com/api/cron \
-     -H "x-eutc-cron-secret: TU_SECRETO"
+curl -X POST https://TU-DOMINIO/api/cron -H "x-eutc-cron-secret: TU_SECRETO"
 ```
 
 La hora exacta de preparación **la sigue decidiendo la app**, no el cron: el
-cron solo la despierta para que compruebe si ya toca.
-
-También puedes poner `EUTC_DISABLE_SCHEDULER=1` para usar únicamente el cron
-externo.
-
----
+cron solo la despierta para que compruebe si ya toca. En Railway no hace falta.
 
 ## 7. Los ajustes, uno a uno
 
@@ -440,6 +460,13 @@ Sin ese permiso todo lo demás funciona igual; simplemente los pedidos de más d
 
 ## 9. Si algo no funciona
 
+**Railway devuelve "Not Found — The train has not arrived at the station"**
+El servicio no está corriendo o no tiene dominio. Por orden: ¿se agotó la
+prueba gratuita (*Settings → Usage*)? ¿Hay un dominio generado en *Settings →
+Networking*? ¿El último despliegue está en verde en *Deployments*? Si falló,
+abre sus logs: lo más habitual es que falte `DATABASE_URL` o que el *Root
+Directory* no sea `eu-tracker-courier`.
+
 **El panel sale en blanco o da error de sesión**
 Cierra la pestaña, vuelve a **Aplicaciones** en tu admin y abre la app de nuevo.
 Si persiste, para `npm run dev` y arráncalo otra vez.
@@ -527,6 +554,8 @@ npm run selftest    # Probar la lógica crítica
 npm run recalc      # Recalcular el recorrido de los envíos ya existentes
 npm run seed:demo   # Crear un envío de ejemplo
 npm run studio      # Ver la base de datos
+npm run db:up       # Levantar PostgreSQL en local (Docker)
+npm run db:down     # Pararlo
 npm run typecheck   # Comprobar tipos
 npm run lint        # Estilo de código
 ```
